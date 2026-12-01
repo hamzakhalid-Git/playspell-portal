@@ -1,11 +1,13 @@
 // A share link: play.html?t=<link>[&lang=fr]. Anyone with the link can play, without signing in. The game runs in a
 // sandboxed frame with no origin of its own, so it can't reach anything on this site.
 //
-// While the playable downloads, this page shows the build's own loading screen: the panda (this page's copy, kept in a
+// From the moment it opens, this page shows the build's own loading screen: the panda (this page's copy, kept in a
 // template) only when the build has the panda, a screen made in Unity from a GIF or frames when it has one of those,
-// and nothing when it has none. The portal's server says which in a small answer (play_look) that comes well before
-// the playable. The screen stays through the game's own loading: the build's copy of it is switched off, and the game
-// waits paused until the screen has played its ending and faded, as in an ad.
+// and nothing when it has none. Which one, and the screen itself, are on this site, scrambled with a key only the link
+// gives (the gatekeeper puts them there: see its notes on links/ and screens/), so they come at once. A link whose
+// screen isn't on the site yet asks the portal's server (play_look), which takes 2 s or so. The screen stays through
+// the game's own loading: the build's copy of it is switched off, and the game waits paused until the screen has
+// played its ending and faded, as in an ad.
 (function () {
   "use strict";
   var C = window.PLAYSPELL || {}, q = new URLSearchParams(location.search), msg = document.getElementById("msg");
@@ -148,9 +150,72 @@
     return text + dec.decode();
   }
 
-  post({ action: "play_look", t: token }).then(function (r) { return r.json(); }).then(function (j) {
-    if (j && (j.kind === "panda" || j.kind === "frames" || j.kind === "none")) settle(j, true);
-  }).catch(function () { /* an older server: the playable itself says */ });
+  // The link's screen as the site keeps it. Both the file's name and its key come from the token, as the gatekeeper
+  // works them out (linkFileId_, linkKey_); a frames screen's own file and key are in the link's file.
+  async function fromSite() {
+    var subtle = window.crypto && window.crypto.subtle;
+    if (!subtle || typeof DecompressionStream === "undefined" || typeof TextEncoder === "undefined") throw new Error("an older browser");
+    var enc = new TextEncoder();
+    var id = hex(new Uint8Array(await subtle.digest("SHA-256", enc.encode("playspell link id:" + token)))).slice(0, 32);
+    var hk = await subtle.importKey("raw", enc.encode(token), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    var key = new Uint8Array(await subtle.sign("HMAC", hk, enc.encode("playspell link key")));
+    // the link's file can change (its build replaced): asked for afresh; a screen's never does
+    var entry = JSON.parse(new TextDecoder().decode(unseal(key, await bytesAt("links/" + id + ".bin", "no-cache"))));
+    if (!entry || entry.v !== 1) throw new Error("not a link's file");
+    if (entry.kind === "panda" || entry.kind === "none") return { kind: entry.kind };
+    if (entry.kind !== "frames" || !/^[0-9a-f]{32}$/.test(entry.screen) || !/^[A-Za-z0-9_-]{43}$/.test(entry.key)) throw new Error("not a link's file");
+    var packed = unseal(fromB64url(entry.key), await bytesAt("screens/" + entry.screen + ".bin", "default"));
+    var markup = await new Response(new Blob([packed]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    return { kind: "frames", splash: markup };
+  }
+  function bytesAt(file, cache) {
+    return fetch(file, { credentials: "omit", cache: cache }).then(function (r) {
+      if (!r.ok) throw new Error(file + ": " + r.status);
+      return r.arrayBuffer();
+    }).then(function (b) { return new Uint8Array(b); });
+  }
+  function hex(b) { var s = ""; for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? "0" : "") + b[i].toString(16); return s; }
+  function fromB64url(s) {
+    var bin = atob(s.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((s.length + 3) % 4)), out = new Uint8Array(bin.length);
+    for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+  // a 12-byte nonce, then the scrambled bytes
+  function unseal(key, sealed) {
+    if (key.length !== 32 || sealed.length < 12) throw new Error("not scrambled here");
+    return chacha20(key, sealed.subarray(0, 12), sealed.subarray(12));
+  }
+  // ChaCha20 (RFC 8439, block counter from 1): the same as the gatekeeper's chacha20_
+  function chacha20(key, nonce, data) {
+    var st = new Uint32Array(16), x = new Uint32Array(16), out = new Uint8Array(data.length), i, j, v;
+    var word = function (b, o) { return (b[o] | b[o + 1] << 8 | b[o + 2] << 16 | b[o + 3] << 24) >>> 0; };
+    var rotl = function (a, n) { return (a << n | a >>> (32 - n)) >>> 0; };
+    var qr = function (a, b, c, d) {
+      x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 16); x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 12);
+      x[a] += x[b]; x[d] = rotl(x[d] ^ x[a], 8); x[c] += x[d]; x[b] = rotl(x[b] ^ x[c], 7);
+    };
+    st[0] = 0x61707865; st[1] = 0x3320646e; st[2] = 0x79622d32; st[3] = 0x6b206574;
+    for (i = 0; i < 8; i++) st[4 + i] = word(key, i * 4);
+    st[12] = 1;
+    for (i = 0; i < 3; i++) st[13 + i] = word(nonce, i * 4);
+    for (var at = 0; at < data.length; at += 64) {
+      x.set(st);
+      for (i = 0; i < 10; i++) { qr(0, 4, 8, 12); qr(1, 5, 9, 13); qr(2, 6, 10, 14); qr(3, 7, 11, 15); qr(0, 5, 10, 15); qr(1, 6, 11, 12); qr(2, 7, 8, 13); qr(3, 4, 9, 14); }
+      for (i = 0; i < 16; i++) {
+        v = (x[i] + st[i]) >>> 0;
+        for (j = 0; j < 4; j++) if (at + i * 4 + j < data.length) out[at + i * 4 + j] = data[at + i * 4 + j] ^ (v >>> (8 * j) & 255);
+      }
+      st[12]++;
+    }
+    return out;
+  }
+
+  fromSite().then(function (look) { settle(look, true); }, function () {
+    // not on the site (yet): the server says, a little later
+    post({ action: "play_look", t: token }).then(function (r) { return r.json(); }).then(function (j) {
+      if (j && (j.kind === "panda" || j.kind === "frames" || j.kind === "none")) settle(j, true);
+    }).catch(function () { /* an older server: the playable itself says */ });
+  });
 
   (async function load(attempt) {
     var text;
