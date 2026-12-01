@@ -55,7 +55,7 @@
   // attributes, pictures as data, and styles with no links. Anything else in it, and there's no screen.
   var PICTURE = /^data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+\/]+=*$/;
   var ALLOWED = {
-    root: { id: /^playspell-splash$/, "data-kind": /^frames$/, "data-at": /^[0-9.,]{0,200}$/, "aria-hidden": /^true$/ },
+    root: { id: /^playspell-splash$/, "data-kind": /^frames$/, "data-at": /^[0-9.,]{0,200}$/, "data-loop": /^[0-9]{1,6}$/, "data-t": /^[0-9,]{0,200}$/, "aria-hidden": /^true$/ },
     DIV: { "class": /^ps-stage$/ },
     IMG: { "class": /^ps-(base|f)$/, "data-s": /^[0-9]{1,3}$/, "data-ms": /^[0-9]{1,5}$/, alt: /^$/, src: PICTURE,
       style: /^(?:(?:left|top|width|height):[0-9]{1,4}(?:\.[0-9]{1,6})?%?;?)+$/ },
