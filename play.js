@@ -12,7 +12,7 @@
   var splash = null, settled = false, shown = false;
   // until the server says which screen, nothing; the words only if that takes a while
   msg.style.display = "none";
-  var slow = setTimeout(function () { if (!settled) msg.style.display = "flex"; }, 3000); // the answer takes about 2 s
+  var slow = setTimeout(function () { if (!settled) msg.style.display = "flex"; }, 5000); // the answer takes 2 to 4 s
   var say = function (text) {
     settled = true;
     clearTimeout(slow);
