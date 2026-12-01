@@ -57,11 +57,39 @@
     if (!splash) msg.style.display = "none";
   }
 
+  // A build with a loading screen of its own (not the panda: a frames one, data-kind="frames") shows that one here
+  // too: this page's panda gives way to it as soon as the start of the download, where it sits, has come.
+  function adopt(text) {
+    if (!splash) return;
+    var at = text.indexOf('<div id="playspell-splash" data-kind="frames"'), end = at < 0 ? -1 : text.indexOf("<!--/playspell-splash-->", at);
+    var mine = document.getElementById("playspell-splash");
+    if (end < 0 || !mine || !window.PlaySpellSplash) return;
+    var box = document.createElement("div");
+    box.innerHTML = text.slice(at, end);
+    if (!box.firstElementChild) return;
+    mine.parentNode.replaceChild(box.firstElementChild, mine);
+    splash = window.PlaySpellSplash.makeSplash();
+    if (splash) splash.progress(0.5, 800);
+  }
+  async function readAll(res) {
+    if (!res.body || !res.body.getReader || typeof TextDecoder === "undefined") { var all = await res.text(); adopt(all); return all; }
+    var reader = res.body.getReader(), dec = new TextDecoder(), text = "", looked = false;
+    for (;;) {
+      var part = await reader.read();
+      if (part.done) break;
+      text += dec.decode(part.value, { stream: true });
+      if (!looked && (text.indexOf("<!--/playspell-splash-->") >= 0 || text.length > 600000)) { looked = true; adopt(text); }
+    }
+    text += dec.decode();
+    if (!looked) adopt(text);
+    return text;
+  }
+
   (async function load(attempt) {
     var text;
     try {
       var res = await fetch(C.gatekeeper, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: body, credentials: "omit", cache: "no-store" });
-      text = await res.text();
+      text = await readAll(res);
     } catch (e) {
       if (attempt < 2) return setTimeout(function () { load(attempt + 1); }, 800 * (attempt + 1));
       return say("Couldn't load the playable. Check your connection and try again.");
