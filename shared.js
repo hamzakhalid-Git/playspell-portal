@@ -15,30 +15,50 @@
   var when = function (t) { return t ? new Date(t).toISOString().slice(0, 16).replace("T", " ") + " UTC" : ""; };
   var mb = function (n) { return ((n || 0) / 1048576).toFixed(1) + " MB"; };
 
-  // retry: only for requests that are harmless to repeat. A POST that Apps Script redirected and the browser re-sent as
-  // a GET never ran (the answer says so), so that one is always safe to send again.
+  // Google's servers sometimes hold an answer back (on some days one request in four): the request ran, or is running,
+  // but nothing comes. So a request that takes longer than it ever should is given up and sent again, with the same
+  // request id (rid), which the server answers with what it already did rather than doing it twice (see doPost). Slow
+  // ones (files, uploads, reports) get two minutes a try, the rest 20 s, or what the caller asks (opts.timeout).
+  // "pending": the first is still running there.
+  var SLOW = { build_file: 1, upload_start: 1, upload_file: 1, upload_finish: 1, download: 1, insights: 1, insights_link: 1,
+    users_add_many: 1, builds: 1, build_delete: 1 };
+  var rid = function () {
+    var b = new Uint8Array(16);
+    (window.crypto || window.msCrypto).getRandomValues(b);
+    return Array.prototype.map.call(b, function (x) { return (x < 16 ? "0" : "") + x.toString(16); }).join("");
+  };
+  async function post(payload, ms) {
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    try {
+      var res = await fetch(C.gatekeeper, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: payload, credentials: "omit", redirect: "follow", cache: "no-store", signal: ctl ? ctl.signal : undefined });
+      var text = await res.text();
+      if (!res.ok && !/^[{P]/.test(text)) throw new Error("HTTP " + res.status);
+      return text;
+    } finally { clearTimeout(timer); }
+  }
   async function call(action, body, opts) {
     opts = opts || {};
     if (!C.gatekeeper) throw new Error("This portal isn't set up yet: config.js has no server address.");
-    var payload = JSON.stringify(Object.assign({ action: action }, body || {}, session && !opts.noSession ? { session: session.token } : {}));
-    for (var attempt = 0; ; attempt++) {
+    var payload = JSON.stringify(Object.assign({ action: action, rid: rid() }, body || {}, session && !opts.noSession ? { session: session.token } : {}));
+    var ms = opts.timeout || (SLOW[action] ? 120000 : 20000);
+    for (var attempt = 0, pending = 0; ; attempt++) {
       var text;
       try {
-        var res = await fetch(C.gatekeeper, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: payload, credentials: "omit", redirect: "follow", cache: "no-store" });
-        text = await res.text();
-        if (!res.ok && !/^[{P]/.test(text)) throw new Error("HTTP " + res.status);
+        text = await post(payload, ms);
       } catch (e) {
-        if (opts.retry && attempt < 2) { await wait(700 * (attempt + 1)); continue; }
+        if (attempt < 3) { await wait(500 * (attempt + 1)); continue; }
         throw new Error("Couldn't reach the portal. Check your connection and try again.");
       }
       if (text.lastIndexOf("PS1 text\n", 0) === 0) return { text: text.slice(9) };
       if (text.lastIndexOf("PS1 b64\n", 0) === 0) return { b64: text.slice(8) };
       var j;
       try { j = JSON.parse(text); } catch (e) {
-        if (opts.retry && attempt < 2) { await wait(700 * (attempt + 1)); continue; }
+        if (attempt < 3) { await wait(700 * (attempt + 1)); continue; }
         throw new Error("The portal answered strangely. Try again.");
       }
-      if (j.code === "get_not_supported" && attempt < 2) { await wait(400); continue; }
+      if (j.code === "pending" && pending++ < 15) { attempt--; await wait(1500); continue; }
+      if (j.code === "get_not_supported" && attempt < 3) { await wait(400); continue; }
       if (j.status === 401 && session && !opts.noSession) { forget(); if (PS.onSignedOut) PS.onSignedOut(); }
       if (j.status >= 400) { var err = new Error(j.error || "Something went wrong."); err.status = j.status; throw err; }
       return j;

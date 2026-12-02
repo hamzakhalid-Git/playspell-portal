@@ -121,8 +121,13 @@ var PlaySpellSplash=(()=>{var E=Object.defineProperty;var D=Object.getOwnPropert
   };
   var token = q.get("t") || "";
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return say("This playable link isn't complete. Copy the whole link and try again.");
-  var post = function (o) {
-    return fetch(C.gatekeeper, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(o), credentials: "omit", cache: "no-store" });
+  // Google's servers sometimes hold an answer back (see shared.js): each try has a time limit (ms), for the answer and
+  // all of its download, and is then given up so it can be sent again. What it does with the answer runs in it.
+  var post = function (o, ms, use) {
+    var ctl = typeof AbortController === "function" ? new AbortController() : null;
+    var timer = ctl ? setTimeout(function () { ctl.abort(); }, ms) : 0;
+    return fetch(C.gatekeeper, { method: "POST", headers: { "Content-Type": "text/plain;charset=utf-8" }, body: JSON.stringify(o), credentials: "omit", cache: "no-store", signal: ctl ? ctl.signal : undefined })
+      .then(use).then(function (v) { clearTimeout(timer); return v; }, function (e) { clearTimeout(timer); throw e; });
   };
 
   // The build's loading screen, once: from play_look (early: the playable is still on its way, and the bar creeps
@@ -307,19 +312,20 @@ var PlaySpellSplash=(()=>{var E=Object.defineProperty;var D=Object.getOwnPropert
     return out;
   }
 
-  fromSite().then(function (look) { settle(look, true); }, function () {
-    // not on the site (yet): the server says, a little later
-    post({ action: "play_look", t: token }).then(function (r) { return r.json(); }).then(function (j) {
+  // not on the site (yet): the server says, a little later
+  var askServer = function (attempt) {
+    post({ action: "play_look", t: token }, 15000, function (r) { return r.json(); }).then(function (j) {
       if (j && (j.kind === "panda" || j.kind === "frames" || j.kind === "none")) settle(j, true);
-    }).catch(function () { /* an older server: the playable itself says */ });
-  });
+    }).catch(function () { if (!settled && attempt < 2) askServer(attempt + 1); /* else the playable itself says */ });
+  };
+  fromSite().then(function (look) { settle(look, true); }, function () { askServer(0); });
 
   (async function load(attempt) {
     var text;
     try {
-      text = await readAll(await post({ action: "play", t: token, lang: q.get("lang") || "" }));
+      text = await post({ action: "play", t: token, lang: q.get("lang") || "" }, 60000, readAll);
     } catch (e) {
-      if (attempt < 2) return setTimeout(function () { load(attempt + 1); }, 800 * (attempt + 1));
+      if (attempt < 3) return setTimeout(function () { load(attempt + 1); }, 500 * (attempt + 1));
       return say("Couldn't load the playable. Check your connection and try again.");
     }
     if (text.lastIndexOf(PLAYABLE, 0) !== 0) {
