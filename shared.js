@@ -18,7 +18,7 @@
   // Google's servers sometimes hold an answer back (on some days one request in four): the request ran, or is running,
   // but nothing comes. So a request that takes longer than it ever should is given up and sent again, with the same
   // request id (rid), which the server answers with what it already did rather than doing it twice (see doPost). Slow
-  // ones (files, uploads, reports) get two minutes a try, the rest 20 s, or what the caller asks (opts.timeout).
+  // ones (files, uploads, reports) get two minutes a try, the rest 20 s, or what the caller asks (opts.timeout); six tries.
   // "pending": the first is still running there.
   var SLOW = { build_file: 1, upload_start: 1, upload_file: 1, upload_finish: 1, download: 1, insights: 1, insights_link: 1,
     users_add_many: 1, builds: 1, build_delete: 1 };
@@ -47,18 +47,18 @@
       try {
         text = await post(payload, ms);
       } catch (e) {
-        if (attempt < 3) { await wait(500 * (attempt + 1)); continue; }
+        if (attempt < 5) { await wait(500 * (attempt + 1)); continue; }
         throw new Error("Couldn't reach the portal. Check your connection and try again.");
       }
       if (text.lastIndexOf("PS1 text\n", 0) === 0) return { text: text.slice(9) };
       if (text.lastIndexOf("PS1 b64\n", 0) === 0) return { b64: text.slice(8) };
       var j;
       try { j = JSON.parse(text); } catch (e) {
-        if (attempt < 3) { await wait(700 * (attempt + 1)); continue; }
+        if (attempt < 5) { await wait(700 * (attempt + 1)); continue; }
         throw new Error("The portal answered strangely. Try again.");
       }
       if (j.code === "pending" && pending++ < 15) { attempt--; await wait(1500); continue; }
-      if (j.code === "get_not_supported" && attempt < 3) { await wait(400); continue; }
+      if (j.code === "get_not_supported" && attempt < 5) { await wait(400); continue; }
       if (j.status === 401 && session && !opts.noSession) { forget(); if (PS.onSignedOut) PS.onSignedOut(); }
       if (j.status >= 400) { var err = new Error(j.error || "Something went wrong."); err.status = j.status; throw err; }
       return j;
