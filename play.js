@@ -22,6 +22,33 @@
     msg.textContent = text;
     msg.style.display = "flex";
   };
+
+  // The page never shows zoomed. Safari lets people zoom any page (it ignores user-scalable=no and maximum-scale) and
+  // puts the zoom back when the page is reloaded, so a playable could open with its edges cut off.
+  // First, pinching and double-tapping don't zoom: here, and in the game's page (its touches never reach this one).
+  // Only those gestures are stopped, so taps, drags and several fingers reach the game as before.
+  var noZoom = function () {
+    ["gesturestart", "gesturechange", "gestureend", "dblclick"].forEach(function (type) {
+      document.addEventListener(type, function (e) { e.preventDefault(); }, { capture: true, passive: false });
+    });
+  };
+  noZoom();
+  var NO_ZOOM = "<script>(" + noZoom + ")();</script>";
+  // Then, a zoom that's there all the same is undone: a page can't set Safari's zoom (nor does a new viewport tag, once
+  // a person has zoomed), so everything is drawn that much smaller, over the part that shows. The game keeps its size.
+  var view = window.visualViewport;
+  var unzoom = function () {
+    if (!view) return;
+    var z = view.scale, zoomed = z > 1.01, st = document.body.style;
+    st.width = zoomed ? Math.round(view.width * z) + "px" : "";
+    st.height = zoomed ? Math.round(view.height * z) + "px" : "";
+    st.transformOrigin = zoomed ? "0 0" : "";
+    st.transform = zoomed ? "translate(" + view.pageLeft + "px," + view.pageTop + "px) scale(" + 1 / z + ")" : "";
+  };
+  if (view) ["resize", "scroll"].forEach(function (type) { view.addEventListener(type, unzoom); });
+  ["load", "pageshow", "resize"].forEach(function (type) { window.addEventListener(type, unzoom); });
+  unzoom();
+
   var token = q.get("t") || "";
   if (!/^[A-Za-z0-9_-]{20,100}$/.test(token)) return say("This playable link isn't complete. Copy the whole link and try again.");
   // Google's servers sometimes hold an answer back (see shared.js): each try has a time limit (ms), for the answer and
@@ -118,6 +145,8 @@
       // one loading screen: this page's; the game is held until it has gone
       html = html.replace('<div id="playspell-splash"', '<div id="playspell-splash-off" hidden').replace(/<head>/i, function (m) { return m + HELD; });
     }
+    // first in the game's page (after its doctype, when it has no head of its own)
+    html = html.replace(/<head(?:\s[^>]*)?>/i.test(html) ? /<head(?:\s[^>]*)?>/i : /^\s*(?:<!doctype[^>]*>)?/i, function (m) { return m + NO_ZOOM; });
     var frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-scripts");
     frame.setAttribute("allow", "autoplay; fullscreen");
@@ -126,6 +155,7 @@
     var start = function () {
       if (started) return;
       started = true;
+      unzoom();
       var go = function () { if (frame.contentWindow) frame.contentWindow.postMessage({ playspellShare: "start" }, "*"); };
       if (splash) splash.finish().then(go); else go();
     };
